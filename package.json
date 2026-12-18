@@ -1,0 +1,51 @@
+{
+  "name": "@sidequestbar/gs-sdk",
+  "version": "1.0.0",
+  "description": "SideQuest game SDK for JavaScript and TypeScript: leaderboards, achievements, screenshots and the signed-in player on SideQuest game stations.",
+  "license": "MIT",
+  "author": "SideQuest <raf@side-quest.bar>",
+  "homepage": "https://github.com/SideQuestBar/gs-sdk-js#readme",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/SideQuestBar/gs-sdk-js.git"
+  },
+  "bugs": "https://github.com/SideQuestBar/gs-sdk-js/issues",
+  "keywords": [
+    "sidequest",
+    "game",
+    "sdk",
+    "leaderboard",
+    "achievements",
+    "bun",
+    "node",
+    "electron"
+  ],
+  "type": "module",
+  "sideEffects": false,
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    }
+  },
+  "files": [
+    "dist",
+    "src"
+  ],
+  "engines": {
+    "node": ">=18",
+    "bun": ">=1.0"
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.build.json",
+    "typecheck": "tsc --noEmit",
+    "test": "bun test",
+    "prepublishOnly": "bun run build && bun test"
+  },
+  "devDependencies": {
+    "@types/bun": "^1.2.0",
+    "typescript": "^5.6.0"
+  }
+}

@@ -1,0 +1,197 @@
+# SideQuest game SDK for JavaScript and TypeScript
+
+Leaderboards, achievements, screenshots and the signed-in player for games on [SideQuest](https://side-quest.bar) game stations, from Bun, Node, Electron, NW.js, Deno or a browser.
+
+- **No dependencies**, one typed ES module of about 5 kB gzipped.
+- **Never throws.** Every call resolves to a result with `ok`. A failed request can't crash your game, not even one you didn't `await`.
+- **Runs anywhere.** Away from a station there is no token: every call answers `unavailable` at once, without a request.
+- **Sends as little as it can.** An achievement that is already unlocked, or progress that didn't grow, is answered from memory. Requests are retried when the network blinks.
+
+The API behind it is described in the developer guide on the SideQuest Stations website (**Developer → Guide → Leaderboards, achievements and the game API**).
+
+## Install
+
+```bash
+bun add @sidequestbar/gs-sdk        # or: npm install @sidequestbar/gs-sdk
+```
+
+Straight from GitHub, with no registry:
+
+```bash
+bun add github:SideQuestBar/gs-sdk-js
+```
+
+Without a bundler, copy [`dist/index.js`](dist/index.js) next to your game as `sidequest.js` and import it:
+
+```html
+<script type="module">
+  import { sidequest } from './sidequest.js';
+</script>
+```
+
+It needs `fetch`: Bun, Node 18 or later, Deno, or any current browser.
+
+## Quick start
+
+```ts
+import { sidequest } from '@sidequestbar/gs-sdk';
+
+if (sidequest.player) console.log(`Welcome, ${sidequest.player.name}!`);
+
+// At the end of a run: the leaderboard of the launch option the player picked.
+const result = await sidequest.submitScore(12345);
+if (result.ok && result.data.improved.includes('day'))
+  console.log(`New best today! #${result.data.rank.day}`);
+
+// Whenever the condition is met. Sent once, then answered from memory.
+sidequest.unlockAchievement('9d2f8a44-1c0b-4f0e-8a67-3f1d2c4b5e66');
+sidequest.setAchievementProgress('5f0c5b0e-6f3a-4a52-9d53-0b9e5f1b7a11', coins);
+```
+
+`sidequest` is a client made from the environment the first time you use it. To configure one yourself:
+
+```ts
+import { SideQuest } from '@sidequestbar/gs-sdk';
+
+const sq = new SideQuest({
+  timeoutMs: 5000,
+  onError: (error) => console.warn(`SideQuest: ${error.code}: ${error.message}`),
+});
+```
+
+## What the station tells your game
+
+Read from the `SIDEQUEST_*` environment variables the launcher sets:
+
+| Property           |                                                                     |
+| ------------------ | ------------------------------------------------------------------- |
+| `sq.available`     | `true` when there is a token. `false` on your own PC without one.   |
+| `sq.player`        | `{ id, name }` of the signed-in player, `null` for a guest.         |
+| `sq.playerName`    | Their name, or `null`.                                              |
+| `sq.gameId`        | Your game's id.                                                     |
+| `sq.launchOption`  | The launch option the player picked: `1`, `2`, …                    |
+| `sq.leaderboardId` | The leaderboard that launch option shows, or `null`.                |
+
+A guest still gets a token: leaderboards and achievements can be read, but scores and unlocks answer `no_player`.
+
+## Results and errors
+
+```ts
+const result = await sq.submitScore(900);
+if (result.ok) {
+  result.data.rank; // { day: 1, month: 3, all: 12 }
+} else {
+  result.error.code; // 'score_refused', 'no_player', 'network', …
+  result.error.status; // the HTTP status, 0 when no answer came
+  result.error.message;
+}
+```
+
+Prefer exceptions? `unwrap(result)` returns the data or throws the `SideQuestError`.
+
+| `error.code`                                                       |                                                              |
+| ------------------------------------------------------------------ | ------------------------------------------------------------ |
+| `unavailable`                                                      | No token: the game wasn't started by a station.              |
+| `network`, `timeout`                                               | No answer, after the retries.                                |
+| `no_leaderboard`                                                   | No id given, and the launch option has no leaderboard.       |
+| `no_player`                                                        | A guest: nobody is signed in on the station.                 |
+| `player_session_ended`                                             | The player signed out while the game was running.            |
+| `score_refused`                                                    | Outside the leaderboard's accepted range, or not a number.   |
+| `not_found`                                                        | No leaderboard or achievement with that id in your game.     |
+| `period_not_enabled`, `bad_period_key`, `no_goal`, `bad_request`   | The request doesn't fit the leaderboard or achievement.      |
+| `not_an_image`, `too_large`, `rate_limited`                        | Screenshots: not PNG/JPEG/WebP, over 16 MiB, over 10 a minute. |
+| `token_missing`, `token_invalid`, `token_expired`, `token_revoked` | The token isn't accepted.                                    |
+
+None of them should stop the game: log it and play on.
+
+## API
+
+### `sq.submitScore(score, { leaderboard?, metadata? })`
+
+Submits a score for the signed-in player. Only their best per ranking is kept, so send every score. `leaderboard` defaults to `sq.leaderboardId`; `metadata` is any JSON up to 1 KiB that you want back with the score. A time is sent in **milliseconds**.
+
+Resolves to `{ stored, score, improved, best, rank }`: `improved` lists the rankings (`day`, `month`, `year`, `all`) where this is the player's new best; `best` and `rank` give their best and its place in each.
+
+### `sq.leaderboard({ leaderboard?, period?, key?, limit?, offset? })`
+
+One page of a leaderboard: `{ leaderboard, period, periodKey, total, entries, me }`. `me` is the player's own entry wherever it ranks, or `null`. `key` asks for an earlier day, month or year (`2026-12-16`, `2026-11`, `2025`).
+
+```ts
+const page = await sq.leaderboard({ period: 'all', limit: 5 });
+if (page.ok)
+  for (const entry of page.data.entries)
+    console.log(entry.rank, entry.name, formatScore(entry.score, page.data.leaderboard));
+```
+
+`formatScore(score, leaderboard)` formats a score the way SideQuest shows it: `12,345 pts`, `1:02.345`.
+
+### `sq.leaderboards()`
+
+Every leaderboard of your game.
+
+### `sq.unlockAchievement(id, { notify? })`
+
+Unlocks an achievement. Resolves to `{ stored, unlocked, newlyUnlocked, unlockedAt, progress, goal }`. The station shows "Achievement unlocked" over the game; pass `notify: false` if your game shows its own.
+
+### `sq.setAchievementProgress(id, progress, { notify? })`
+
+For achievements with a goal: the **total so far**, not the increase. Reaching the goal unlocks it.
+
+### `sq.achievements()`
+
+Every achievement of your game with the player's `unlocked`, `unlockedAt` and `progress`, and the URL of its `icon`.
+
+### `sq.uploadScreenshot(image, { contentType? })`
+
+Saves a PNG, JPEG or WebP (a `Blob`, an `ArrayBuffer` or a typed array, up to 16 MiB) to the player's gallery, like a screenshot taken with the controller's Share button. At most 10 a minute per player.
+
+### `sq.screenshotCanvas(canvas, { type?, quality? })`
+
+Captures a `<canvas>` or an `OffscreenCanvas` (JPEG at 0.9 by default) and uploads it. A WebGL canvas must be captured in the frame it was drawn, right after rendering, unless its context was created with `preserveDrawingBuffer: true`:
+
+```ts
+renderer.render(scene, camera);
+sq.screenshotCanvas(renderer.domElement);
+```
+
+### `sq.me()`
+
+What the platform knows about the token: the game, the player, `testMode`, when it expires. Handy to check your setup.
+
+## Browser games
+
+A page can't read environment variables. Have the script that starts your game pass them in the URL, lower-case, after the `#` (the fragment is never sent to a server):
+
+```bash
+#!/bin/sh
+exec chromium --kiosk "file://$PWD/index.html#sidequest_api_url=$SIDEQUEST_API_URL&sidequest_token=$SIDEQUEST_TOKEN&sidequest_username=$SIDEQUEST_USERNAME&sidequest_player_id=$SIDEQUEST_PLAYER_ID&sidequest_leaderboard=$SIDEQUEST_LEADERBOARD"
+```
+
+The SDK finds them there by itself. The API accepts requests from any origin.
+
+Electron and NW.js: create the client where `process.env` exists (the main process, or a preload script), or pass `env` yourself.
+
+## Test on your own machine
+
+On your listing's **Leaderboards** or **Achievements** tab, **Create a test token** and set the variables it shows in the shell you start your game from:
+
+```bash
+export SIDEQUEST_API_URL=https://…/api/game/v1
+export SIDEQUEST_TOKEN=eyJhbGciOi…
+export SIDEQUEST_USERNAME='Your Name'
+bun run game.ts
+```
+
+A test token works like a station's, except that nothing it sends is stored: results come back with `stored: false`.
+
+## Develop
+
+```bash
+bun install
+bun test          # against a mock of the API
+bun run build     # dist/
+```
+
+## License
+
+MIT

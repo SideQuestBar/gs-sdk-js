@@ -2,10 +2,10 @@
 
 Leaderboards, achievements, screenshots and the signed-in player for games on [SideQuest](https://side-quest.bar) game stations, from Bun, Node, Electron, NW.js, Deno or a browser.
 
-- **No dependencies**, one typed ES module of about 5 kB gzipped.
+- **No dependencies**, one typed ES module, about 3 kB minified and gzipped.
 - **Never throws.** Every call resolves to a result with `ok`. A failed request can't crash your game, not even one you didn't `await`.
 - **Runs anywhere.** Away from a station there is no token: every call answers `unavailable` at once, without a request.
-- **Sends as little as it can.** An achievement that is already unlocked, or progress that didn't grow, is answered from memory. Requests are retried when the network blinks.
+- **Sends as little as it can.** Call it every frame if that is simplest: an achievement that is already unlocked, or progress that didn't grow, is answered from memory, and there is never more than one request per achievement on its way. Requests are retried when the network blinks.
 
 The API behind it is described in the developer guide on the SideQuest Stations website (**Developer → Guide → Leaderboards, achievements and the game API**).
 
@@ -29,7 +29,7 @@ Without a bundler, copy [`dist/index.js`](dist/index.js) next to your game as `s
 </script>
 ```
 
-It needs `fetch`: Bun, Node 18 or later, Deno, or any current browser.
+It needs `fetch`: Bun, Node 18 or later, Deno, or any current browser. It is an ES module: from CommonJS code, load it with `await import('@sidequestbar/gs-sdk')`.
 
 ## Quick start
 
@@ -68,9 +68,11 @@ Read from the `SIDEQUEST_*` environment variables the launcher sets:
 | `sq.available`     | `true` when there is a token. `false` on your own PC without one.   |
 | `sq.player`        | `{ id, name }` of the signed-in player, `null` for a guest.         |
 | `sq.playerName`    | Their name, or `null`.                                              |
-| `sq.gameId`        | Your game's id.                                                     |
+| `sq.gameId`        | Your game's id (the package folder name).                           |
 | `sq.launchOption`  | The launch option the player picked: `1`, `2`, …                    |
 | `sq.leaderboardId` | The leaderboard that launch option shows, or `null`.                |
+
+The player and the game's id are also in the token, so they are there when it is the only thing that is set.
 
 A guest still gets a token: leaderboards and achievements can be read, but scores and unlocks answer `no_player`.
 
@@ -93,6 +95,7 @@ Prefer exceptions? `unwrap(result)` returns the data or throws the `SideQuestErr
 | ------------------------------------------------------------------ | ------------------------------------------------------------ |
 | `unavailable`                                                      | No token: the game wasn't started by a station.              |
 | `network`, `timeout`                                               | No answer, after the retries.                                |
+| `bad_response`                                                     | An answer that isn't the platform's: a proxy, a login page.  |
 | `no_leaderboard`                                                   | No id given, and the launch option has no leaderboard.       |
 | `no_player`                                                        | A guest: nobody is signed in on the station.                 |
 | `player_session_ended`                                             | The player signed out while the game was running.            |
@@ -100,7 +103,9 @@ Prefer exceptions? `unwrap(result)` returns the data or throws the `SideQuestErr
 | `not_found`                                                        | No leaderboard or achievement with that id in your game.     |
 | `period_not_enabled`, `bad_period_key`, `no_goal`, `bad_request`   | The request doesn't fit the leaderboard or achievement.      |
 | `not_an_image`, `too_large`, `rate_limited`                        | Screenshots: not PNG/JPEG/WebP, over 16 MiB, over 10 a minute. |
+| `storage_full`                                                     | Screenshots: no room for it on the platform right now.       |
 | `token_missing`, `token_invalid`, `token_expired`, `token_revoked` | The token isn't accepted.                                    |
+| `http_502` and the like                                            | An error without a code of its own, by its HTTP status.      |
 
 None of them should stop the game: log it and play on.
 
@@ -131,7 +136,9 @@ Every leaderboard of your game.
 
 ### `sq.unlockAchievement(id, { notify? })`
 
-Unlocks an achievement. Resolves to `{ stored, unlocked, newlyUnlocked, unlockedAt, progress, goal }`. The station shows "Achievement unlocked" over the game; pass `notify: false` if your game shows its own.
+Unlocks an achievement. Resolves to `{ stored, unlocked, newlyUnlocked, unlockedAt, progress, goal }`; `newlyUnlocked` is `true` for one call only, however often you make it. The station shows "Achievement unlocked" over the game; pass `notify: false` if your game shows its own.
+
+An achievement the platform refused (`not_found`, `no_player`…) isn't asked about again for a minute: until then, the call answers with the same error.
 
 ### `sq.setAchievementProgress(id, progress, { notify? })`
 
@@ -160,29 +167,37 @@ What the platform knows about the token: the game, the player, `testMode`, when 
 
 ## Browser games
 
-A page can't read environment variables. Have the script that starts your game pass them in the URL, lower-case, after the `#` (the fragment is never sent to a server):
+A station starts Linux programs, not web pages, so a browser game ships with something that shows it, such as [Electron](https://www.electronjs.org) or NW.js. A page can't read environment variables: pass them in its URL, after the `#` (which is never sent to a server). The SDK finds them there by itself.
+
+```js
+// Electron's main process
+const variables = Object.entries(process.env).filter(([name]) => name.startsWith('SIDEQUEST_'));
+window.loadFile('index.html', { hash: new URLSearchParams(variables).toString() });
+```
+
+A script that starts a browser does the same. Chromium only loads JavaScript modules from files with `--allow-file-access-from-files`:
 
 ```bash
 #!/bin/sh
-exec chromium --kiosk "file://$PWD/index.html#sidequest_api_url=$SIDEQUEST_API_URL&sidequest_token=$SIDEQUEST_TOKEN&sidequest_username=$SIDEQUEST_USERNAME&sidequest_player_id=$SIDEQUEST_PLAYER_ID&sidequest_leaderboard=$SIDEQUEST_LEADERBOARD"
+exec chromium --kiosk --allow-file-access-from-files "file://$PWD/index.html#sidequest_api_url=$SIDEQUEST_API_URL&sidequest_token=$SIDEQUEST_TOKEN&sidequest_launch_option=$SIDEQUEST_LAUNCH_OPTION&sidequest_leaderboard=$SIDEQUEST_LEADERBOARD"
 ```
 
-The SDK finds them there by itself. The API accepts requests from any origin.
-
-Electron and NW.js: create the client where `process.env` exists (the main process, or a preload script), or pass `env` yourself.
+The API accepts requests from any origin.
 
 ## Test on your own machine
 
 On your listing's **Leaderboards** or **Achievements** tab, **Create a test token** and set the variables it shows in the shell you start your game from:
 
 ```bash
-export SIDEQUEST_API_URL=https://…/api/game/v1
+export SIDEQUEST_API_URL=https://gs.side-quest.bar/api/game/v1
 export SIDEQUEST_TOKEN=eyJhbGciOi…
-export SIDEQUEST_USERNAME='Your Name'
+export SIDEQUEST_LEADERBOARD=b3177276-dd67-406d-aa14-94e7e814ed2a
 bun run game.ts
 ```
 
-A test token works like a station's, except that nothing it sends is stored: results come back with `stored: false`.
+`SIDEQUEST_LEADERBOARD` is yours to add: on a station it is the leaderboard of the launch option, the one `submitScore` uses when you don't name another. Copy its id from the Leaderboards tab.
+
+A test token acts as you and works like a station's, except that nothing it sends is stored: results come back with `stored: false`, and an achievement can be unlocked again the next time the game starts.
 
 ## Develop
 

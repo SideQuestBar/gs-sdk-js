@@ -130,12 +130,14 @@ export interface Me {
 /**
  * What went wrong. `code` is the API's `data.code`, or one of the SDK's own:
  * `unavailable` (no token: not on a station), `network`, `timeout`,
+ * `bad_response` (an answer that isn't the API's: a proxy, a login page),
  * `no_leaderboard` (no id given and the launch option has none).
  */
 export type ErrorCode =
   | 'unavailable'
   | 'network'
   | 'timeout'
+  | 'bad_response'
   | 'no_leaderboard'
   | 'bad_request'
   | 'score_refused'
@@ -152,6 +154,7 @@ export type ErrorCode =
   | 'not_found'
   | 'too_large'
   | 'rate_limited'
+  | 'storage_full'
   | (string & {});
 
 export class SideQuestError extends Error {
@@ -198,11 +201,14 @@ export interface SideQuestOptions {
   apiUrl?: string;
   /** Overrides `SIDEQUEST_TOKEN`. */
   token?: string;
-  /** Give up on a request after this long. Default 10 000 ms. */
+  /**
+   * Give up on an attempt after this long. Default 10 000 ms. A screenshot has
+   * a minute.
+   */
   timeoutMs?: number;
   /** Extra attempts after a network error, a timeout or a 5xx answer. Default 2. */
   retries?: number;
-  /** Called with every failed call but `unavailable` ones: a place to log. */
+  /** Called with everything that failed but `unavailable` calls: a place to log. */
   onError?: (error: SideQuestError) => void;
   /** Default: the global `fetch`. */
   fetch?: FetchLike;
@@ -227,7 +233,7 @@ export interface SubmitScoreOptions {
    * A short text about the run (the car, the character), shown in parentheses
    * next to the score. Cut to 64 characters.
    */
-  detail?: string;
+  detail?: string | null;
   /** Any JSON up to 1 KiB, kept with the player's best and returned with it. */
   metadata?: unknown;
 }
@@ -284,11 +290,36 @@ export function envFromUrl(url?: string | URL): SideQuestEnv {
 }
 
 function defaultEnv(): SideQuestEnv {
-  const processEnv = (globalThis as { process?: { env?: SideQuestEnv } }).process?.env;
-  if (processEnv?.SIDEQUEST_TOKEN) return processEnv;
+  let processEnv: SideQuestEnv = {};
+  try {
+    processEnv = (globalThis as { process?: { env?: SideQuestEnv } }).process?.env ?? {};
+    if (processEnv.SIDEQUEST_TOKEN) return processEnv;
+  } catch {
+    // Deno without --allow-env.
+    processEnv = {};
+  }
   const fromUrl = envFromUrl();
-  return fromUrl.SIDEQUEST_TOKEN ? fromUrl : (processEnv ?? {});
+  return fromUrl.SIDEQUEST_TOKEN ? fromUrl : processEnv;
 }
+
+/**
+ * Who the token says it is for, which fills in the variables that aren't set: a
+ * test token comes without the player's id, a browser game without most of them.
+ * Null when it can't be read; whether it is valid is for the platform to say.
+ */
+function readToken(token: string): { sub?: string; name?: string; game?: string } | null {
+  try {
+    const payload = token.split('.')[1]!.replace(/-/g, '+').replace(/_/g, '/');
+    const bytes = Uint8Array.from(atob(payload), (c) => c.charCodeAt(0));
+    const claims: unknown = JSON.parse(new TextDecoder().decode(bytes));
+    return isObject(claims) ? claims : null;
+  } catch {
+    return null;
+  }
+}
+
+const isObject = (value: unknown): value is Record<string, unknown> & object =>
+  typeof value === 'object' && value !== null && !Array.isArray(value);
 
 const fail = <T>(code: ErrorCode, message: string, status = 0): Result<T> => ({
   ok: false,
@@ -297,13 +328,13 @@ const fail = <T>(code: ErrorCode, message: string, status = 0): Result<T> => ({
 
 const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
 
-function sniffContentType(bytes: Uint8Array): string | null {
+function sniffContentType(bytes: Uint8Array): string | undefined {
   if (bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff) return 'image/jpeg';
   if (bytes[0] === 0x89 && bytes[1] === 0x50 && bytes[2] === 0x4e && bytes[3] === 0x47)
     return 'image/png';
   if (bytes[0] === 0x52 && bytes[1] === 0x49 && bytes[8] === 0x57 && bytes[9] === 0x45)
     return 'image/webp';
-  return null;
+  return undefined;
 }
 
 interface Request {
@@ -312,6 +343,22 @@ interface Request {
   body?: BodyInit;
   contentType?: string;
   retries: number;
+  timeoutMs?: number;
+}
+
+/** A picture takes longer to send than the rest. */
+const UPLOAD_TIMEOUT_MS = 60_000;
+
+/** How long an achievement the platform refused isn't asked about again. */
+const REFUSED_MS = 60_000;
+
+/** A request about one achievement that is on its way. */
+interface Report {
+  /** The progress it brings; `Infinity` for an unlock. */
+  progress: number;
+  /** The most that calls made since then asked for. */
+  highest: number;
+  result: Promise<Result<AchievementResult>>;
 }
 
 export class SideQuest {
@@ -333,19 +380,23 @@ export class SideQuest {
   readonly #retries: number;
   readonly #onError?: (error: SideQuestError) => void;
   readonly #fetch: FetchLike;
-  /** What the platform already has, so that repeating an unlock costs nothing. */
+  // What the platform answered about each achievement and what is on its way,
+  // so that calls made every frame don't become a request every frame.
   readonly #achieved = new Map<string, AchievementResult>();
+  readonly #refused = new Map<string, { error: SideQuestError; until: number }>();
+  readonly #reports = new Map<string, Report>();
 
   constructor(options: SideQuestOptions = {}) {
     const env = options.env ?? defaultEnv();
     this.apiUrl = (options.apiUrl ?? env.SIDEQUEST_API_URL ?? '').replace(/\/+$/, '');
     this.#token = options.token ?? env.SIDEQUEST_TOKEN ?? '';
     this.available = this.apiUrl !== '' && this.#token !== '';
-    this.player =
-      env.SIDEQUEST_PLAYER_ID && env.SIDEQUEST_USERNAME
-        ? { id: env.SIDEQUEST_PLAYER_ID, name: env.SIDEQUEST_USERNAME }
-        : null;
-    this.gameId = env.SIDEQUEST_GAME_ID || null;
+    const claims = readToken(this.#token);
+    const playerId = env.SIDEQUEST_PLAYER_ID || claims?.sub;
+    this.player = playerId
+      ? { id: playerId, name: env.SIDEQUEST_USERNAME || claims?.name || '' }
+      : null;
+    this.gameId = env.SIDEQUEST_GAME_ID || claims?.game || null;
     const option = Number.parseInt(env.SIDEQUEST_LAUNCH_OPTION ?? '', 10);
     this.launchOption = Number.isInteger(option) ? option : null;
     this.leaderboardId = env.SIDEQUEST_LEADERBOARD || null;
@@ -372,11 +423,11 @@ export class SideQuest {
       path: '/leaderboards',
       retries: this.#retries,
     });
-    return result.ok ? { ok: true, data: result.data.leaderboards } : result;
+    return result.ok ? { ok: true, data: result.data.leaderboards ?? [] } : result;
   }
 
   /** One page of a leaderboard, with the player's own entry. */
-  leaderboard<Metadata = unknown>(
+  async leaderboard<Metadata = unknown>(
     query: LeaderboardQuery = {},
   ): Promise<Result<LeaderboardPage<Metadata>>> {
     const id = query.leaderboard ?? this.leaderboardId;
@@ -399,7 +450,10 @@ export class SideQuest {
    * kept, so send every score: the answer says where it improved.
    * A time is sent in milliseconds.
    */
-  submitScore(score: number, options: SubmitScoreOptions = {}): Promise<Result<ScoreResult>> {
+  async submitScore(
+    score: number,
+    options: SubmitScoreOptions = {},
+  ): Promise<Result<ScoreResult>> {
     const id = options.leaderboard ?? this.leaderboardId;
     if (!id) return this.#noLeaderboard();
     if (typeof score !== 'number' || !Number.isFinite(score))
@@ -426,27 +480,25 @@ export class SideQuest {
       path: '/achievements',
       retries: this.#retries,
     });
-    return result.ok ? { ok: true, data: result.data.achievements } : result;
+    return result.ok ? { ok: true, data: result.data.achievements ?? [] } : result;
   }
 
   /**
    * Unlocks an achievement for the signed-in player. Call it whenever the
-   * condition is met: once the platform has it, repeating the call answers
-   * from memory without a request.
+   * condition is met, every frame if that is simplest: it is sent once, then
+   * answered from memory.
    */
   async unlockAchievement(
     id: string,
     options: AchievementOptions = {},
   ): Promise<Result<AchievementResult>> {
-    const known = this.#achieved.get(id);
-    if (known?.unlocked) return { ok: true, data: { ...known, newlyUnlocked: false } };
-    return this.#achievement(id, 'unlock', options.notify === false ? { notify: false } : {});
+    return this.#report(id, Infinity, options.notify !== false);
   }
 
   /**
    * Reports progress towards an achievement with a goal: the total so far,
-   * not the increase. Reaching the goal unlocks it. A value that isn't higher
-   * than the last one sent is answered from memory without a request.
+   * not the increase. Reaching the goal unlocks it. Call it as often as you
+   * like: a value that isn't higher than the last one is answered from memory.
    */
   async setAchievementProgress(
     id: string,
@@ -455,13 +507,7 @@ export class SideQuest {
   ): Promise<Result<AchievementResult>> {
     if (!Number.isInteger(progress) || progress < 0)
       return this.#local('bad_request', 'progress must be a whole number, 0 or more.');
-    const known = this.#achieved.get(id);
-    if (known && (known.unlocked || progress <= known.progress))
-      return { ok: true, data: { ...known, newlyUnlocked: false } };
-    return this.#achievement(id, 'progress', {
-      progress,
-      ...(options.notify === false && { notify: false }),
-    });
+    return this.#report(id, progress, options.notify !== false);
   }
 
   /**
@@ -473,16 +519,21 @@ export class SideQuest {
     image: ImageData,
     options: { contentType?: string } = {},
   ): Promise<Result<ScreenshotResult>> {
-    let contentType = options.contentType ?? (image instanceof Blob ? image.type : '');
-    let body: BodyInit;
-    if (image instanceof Blob) body = image;
-    else {
-      const bytes = ArrayBuffer.isView(image)
-        ? new Uint8Array(image.buffer, image.byteOffset, image.byteLength)
-        : new Uint8Array(image);
-      contentType ||= sniffContentType(bytes) ?? '';
-      body = bytes as unknown as BodyInit;
+    let contentType = options.contentType;
+    let body: Blob | Uint8Array<ArrayBuffer>;
+    if (image instanceof Blob) {
+      body = image;
+      contentType ||= image.type;
+    } else {
+      body = (
+        ArrayBuffer.isView(image)
+          ? new Uint8Array(image.buffer, image.byteOffset, image.byteLength)
+          : new Uint8Array(image)
+      ) as Uint8Array<ArrayBuffer>;
+      contentType ||= sniffContentType(body);
     }
+    if ((body instanceof Blob ? body.size : body.length) === 0)
+      return this.#local('not_an_image', 'The image is empty.');
     // Never retried: a second attempt could save the picture twice.
     return this.#request({
       method: 'POST',
@@ -490,6 +541,7 @@ export class SideQuest {
       body,
       contentType: contentType || 'application/octet-stream',
       retries: 0,
+      timeoutMs: Math.max(this.#timeoutMs, UPLOAD_TIMEOUT_MS),
     });
   }
 
@@ -514,23 +566,67 @@ export class SideQuest {
       blob = null;
     }
     if (!blob) return this.#local('not_an_image', 'The canvas could not be captured.');
-    return this.uploadScreenshot(blob, { contentType: type });
+    // Its own type: a browser that can't write the one asked for makes a PNG.
+    return this.uploadScreenshot(blob);
   }
 
-  async #achievement(
+  /**
+   * There is never more than one request per achievement on its way. Calls that
+   * ask for no more than it does share its answer; the others wait for it, and
+   * then go out as one, with the highest progress.
+   */
+  async #report(
     id: string,
-    action: 'unlock' | 'progress',
-    body: object,
+    progress: number,
+    notify: boolean,
+  ): Promise<Result<AchievementResult>> {
+    if (!this.available) return this.#unavailable();
+    const known = this.#achieved.get(id);
+    if (known && (known.unlocked || progress <= known.progress))
+      return { ok: true, data: { ...known, newlyUnlocked: false } };
+    const path = `/achievements/${encodeURIComponent(id)}/${progress === Infinity ? 'unlock' : 'progress'}`;
+    const refused = this.#refused.get(path);
+    if (refused && performance.now() < refused.until) return { ok: false, error: refused.error };
+
+    const current = this.#reports.get(id);
+    if (!current) {
+      const result = this.#sendReport(id, path, progress, notify);
+      this.#reports.set(id, { progress, highest: 0, result });
+      return result;
+    }
+    if (progress <= current.progress) {
+      const result = await current.result;
+      return result.ok ? { ok: true, data: { ...result.data, newlyUnlocked: false } } : result;
+    }
+    current.highest = Math.max(current.highest, progress);
+    await current.result;
+    return this.#report(id, current.highest, notify);
+  }
+
+  async #sendReport(
+    id: string,
+    path: string,
+    progress: number,
+    notify: boolean,
   ): Promise<Result<AchievementResult>> {
     const result = await this.#request<AchievementResult>({
       method: 'POST',
-      path: `/achievements/${encodeURIComponent(id)}/${action}`,
-      body: JSON.stringify(body),
+      path,
+      body: JSON.stringify({
+        ...(progress !== Infinity && { progress }),
+        ...(!notify && { notify }),
+      }),
       contentType: 'application/json',
       retries: this.#retries,
     });
-    // A test token stores nothing, so there is nothing to remember.
-    if (result.ok && result.data.stored) this.#achieved.set(id, result.data);
+    this.#reports.delete(id);
+    if (result.ok) this.#achieved.set(id, result.data);
+    else {
+      const { error } = result;
+      // The API's own refusal, not a proxy's: asking again would change nothing.
+      if (error.status >= 400 && error.status < 500 && !error.code.startsWith('http_'))
+        this.#refused.set(path, { error, until: performance.now() + REFUSED_MS });
+    }
     return result;
   }
 
@@ -538,13 +634,22 @@ export class SideQuest {
     return fail('unavailable', 'No SideQuest token: the game was not started by a station.');
   }
 
-  #local<T>(code: ErrorCode, message: string): Promise<Result<T>> {
-    const result = this.available ? fail<T>(code, message) : this.#unavailable<T>();
-    if (!result.ok && this.available) this.#onError?.(result.error);
-    return Promise.resolve(result);
+  /** A failure to answer with, once it was logged. */
+  #failed<T>(error: SideQuestError): Result<T> {
+    try {
+      this.#onError?.(error);
+    } catch {
+      // A logger must not break the game.
+    }
+    return { ok: false, error };
   }
 
-  #noLeaderboard<T>(): Promise<Result<T>> {
+  /** Refuses a call the platform needn't be asked about. */
+  #local<T>(code: ErrorCode, message: string): Result<T> {
+    return this.available ? this.#failed(new SideQuestError(code, message)) : this.#unavailable();
+  }
+
+  #noLeaderboard<T>(): Result<T> {
     return this.#local(
       'no_leaderboard',
       'No leaderboard id given, and this launch option has none (SIDEQUEST_LEADERBOARD).',
@@ -558,21 +663,15 @@ export class SideQuest {
       if (result.ok) return result;
       const { code, status } = result.error;
       const transient = code === 'network' || code === 'timeout' || status >= 500;
-      if (!transient || attempt >= request.retries) {
-        try {
-          this.#onError?.(result.error);
-        } catch {
-          // A logger must not break the game.
-        }
-        return result;
-      }
+      if (!transient || attempt >= request.retries) return this.#failed(result.error);
       await sleep(400 * 3 ** attempt);
     }
   }
 
   async #once<T>(request: Request): Promise<Result<T>> {
+    const timeoutMs = request.timeoutMs ?? this.#timeoutMs;
     const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), this.#timeoutMs);
+    const timer = setTimeout(() => controller.abort(), timeoutMs);
     try {
       const response = await this.#fetch(this.apiUrl + request.path, {
         method: request.method,
@@ -587,16 +686,16 @@ export class SideQuest {
       const text = await response.text();
       let json: unknown;
       try {
-        json = text ? JSON.parse(text) : null;
+        json = JSON.parse(text);
       } catch {
-        json = undefined;
+        json = null;
       }
-      if (response.ok && json !== undefined) return { ok: true, data: json as T };
-      const body = (json ?? {}) as {
-        statusMessage?: string;
-        message?: string;
-        data?: { code?: string };
-      };
+      if (response.ok)
+        return isObject(json)
+          ? { ok: true, data: json as T }
+          : fail('bad_response', 'The answer was not what the SDK expects.', response.status);
+      const body: { statusMessage?: string; message?: string; data?: { code?: string } } =
+        isObject(json) ? json : {};
       return fail(
         body.data?.code ?? `http_${response.status}`,
         body.statusMessage ?? body.message ?? `HTTP ${response.status}`,
@@ -604,7 +703,7 @@ export class SideQuest {
       );
     } catch (cause) {
       return controller.signal.aborted
-        ? fail('timeout', `No answer within ${this.#timeoutMs} ms.`)
+        ? fail('timeout', `No answer within ${timeoutMs} ms.`)
         : fail('network', cause instanceof Error ? cause.message : 'The request failed.');
     } finally {
       clearTimeout(timer);
@@ -626,6 +725,9 @@ function formatTime(ms: number, decimals: number): string {
   return h > 0 ? `${sign}${h}:${String(m).padStart(2, '0')}:${ss}${frac}` : `${sign}${m}:${ss}${frac}`;
 }
 
+/** Kept, since making one takes many times longer than using it. */
+const numberFormats = new Map<string, Intl.NumberFormat>();
+
 /**
  * A score as SideQuest shows it: `12,345 pts` for a number, `1:02.345` for a
  * time. Pass the leaderboard it belongs to.
@@ -637,25 +739,31 @@ export function formatScore(
 ): string {
   const decimals = Math.min(Math.max(Math.trunc(leaderboard.decimals), 0), 3);
   if (leaderboard.format === 'time') return formatTime(score, decimals);
-  const n = new Intl.NumberFormat(locale, {
-    minimumFractionDigits: decimals,
-    maximumFractionDigits: decimals,
-  }).format(score);
+  const key = `${locale} ${decimals}`;
+  let format = numberFormats.get(key);
+  if (!format) {
+    format = new Intl.NumberFormat(locale, {
+      minimumFractionDigits: decimals,
+      maximumFractionDigits: decimals,
+    });
+    numberFormats.set(key, format);
+  }
+  const n = format.format(score);
   const unit = leaderboard.unit.trim();
   return unit ? `${n} ${unit}` : n;
 }
 
-let shared: SideQuest | undefined;
+let client: SideQuest | undefined;
 
 /**
  * A client made from the environment the first time it is used:
  * `await sidequest.submitScore(1200)`.
  */
-export const sidequest: SideQuest = new Proxy({} as SideQuest, {
+export const sidequest: SideQuest = /* @__PURE__ */ new Proxy({} as SideQuest, {
   get(_target, property) {
-    shared ??= new SideQuest();
-    const value = Reflect.get(shared, property, shared);
-    return typeof value === 'function' ? value.bind(shared) : value;
+    client ??= new SideQuest();
+    const value = Reflect.get(client, property, client);
+    return typeof value === 'function' ? value.bind(client) : value;
   },
 });
 

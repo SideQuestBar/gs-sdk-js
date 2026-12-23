@@ -31,6 +31,8 @@ export function startMockServer(options: { stored?: boolean } = {}) {
     requests: [] as string[],
     /** Answer this many requests with a 503 first. */
     failNext: 0,
+    /** Wait this long before answering. */
+    delayMs: 0,
     best: null as number | null,
     detail: null as string | null,
     progress: 0,
@@ -53,6 +55,7 @@ export function startMockServer(options: { stored?: boolean } = {}) {
       const url = new URL(request.url);
       const path = url.pathname.replace(/^\/api\/game\/v1/, '');
       state.requests.push(`${request.method} ${path}${url.search}`);
+      if (state.delayMs > 0) await Bun.sleep(state.delayMs);
       if (state.failNext > 0) {
         state.failNext--;
         return new Response('Service unavailable', { status: 503 });

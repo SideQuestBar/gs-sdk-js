@@ -121,9 +121,10 @@ export interface Me {
 /**
  * What went wrong. `code` is the API's `data.code`, or one of the SDK's own:
  * `unavailable` (no token: not on a station), `network`, `timeout`,
+ * `bad_response` (an answer that isn't the API's: a proxy, a login page),
  * `no_leaderboard` (no id given and the launch option has none).
  */
-export type ErrorCode = 'unavailable' | 'network' | 'timeout' | 'no_leaderboard' | 'bad_request' | 'score_refused' | 'period_not_enabled' | 'bad_period_key' | 'no_goal' | 'not_an_image' | 'token_missing' | 'token_invalid' | 'token_expired' | 'token_revoked' | 'player_session_ended' | 'no_player' | 'not_found' | 'too_large' | 'rate_limited' | (string & {});
+export type ErrorCode = 'unavailable' | 'network' | 'timeout' | 'bad_response' | 'no_leaderboard' | 'bad_request' | 'score_refused' | 'period_not_enabled' | 'bad_period_key' | 'no_goal' | 'not_an_image' | 'token_missing' | 'token_invalid' | 'token_expired' | 'token_revoked' | 'player_session_ended' | 'no_player' | 'not_found' | 'too_large' | 'rate_limited' | 'storage_full' | (string & {});
 export declare class SideQuestError extends Error {
     readonly code: ErrorCode;
     /** The HTTP status, or 0 when no answer came. */
@@ -164,11 +165,14 @@ export interface SideQuestOptions {
     apiUrl?: string;
     /** Overrides `SIDEQUEST_TOKEN`. */
     token?: string;
-    /** Give up on a request after this long. Default 10 000 ms. */
+    /**
+     * Give up on an attempt after this long. Default 10 000 ms. A screenshot has
+     * a minute.
+     */
     timeoutMs?: number;
     /** Extra attempts after a network error, a timeout or a 5xx answer. Default 2. */
     retries?: number;
-    /** Called with every failed call but `unavailable` ones: a place to log. */
+    /** Called with everything that failed but `unavailable` calls: a place to log. */
     onError?: (error: SideQuestError) => void;
     /** Default: the global `fetch`. */
     fetch?: FetchLike;
@@ -191,7 +195,7 @@ export interface SubmitScoreOptions {
      * A short text about the run (the car, the character), shown in parentheses
      * next to the score. Cut to 64 characters.
      */
-    detail?: string;
+    detail?: string | null;
     /** Any JSON up to 1 KiB, kept with the player's best and returned with it. */
     metadata?: unknown;
 }
@@ -248,14 +252,14 @@ export declare class SideQuest {
     achievements(): Promise<Result<Achievement[]>>;
     /**
      * Unlocks an achievement for the signed-in player. Call it whenever the
-     * condition is met: once the platform has it, repeating the call answers
-     * from memory without a request.
+     * condition is met, every frame if that is simplest: it is sent once, then
+     * answered from memory.
      */
     unlockAchievement(id: string, options?: AchievementOptions): Promise<Result<AchievementResult>>;
     /**
      * Reports progress towards an achievement with a goal: the total so far,
-     * not the increase. Reaching the goal unlocks it. A value that isn't higher
-     * than the last one sent is answered from memory without a request.
+     * not the increase. Reaching the goal unlocks it. Call it as often as you
+     * like: a value that isn't higher than the last one is answered from memory.
      */
     setAchievementProgress(id: string, progress: number, options?: AchievementOptions): Promise<Result<AchievementResult>>;
     /**

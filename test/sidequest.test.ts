@@ -93,6 +93,7 @@ describe('leaderboards', () => {
     const page = unwrap(await sq.leaderboard({ period: 'all', limit: 5 }));
     expect(page.me?.score).toBe(1200);
     expect(page.me?.detail).toBe('Skyline');
+    expect(page.me?.metadata).toEqual({ laps: 3 });
     expect(page.periodKey).toBe('all');
     expect(server.state.requests.at(-1)).toBe(`GET /leaderboards/${BOARD}?period=all&limit=5`);
     expect(unwrap(await sq.leaderboards())[0]?.id).toBe(BOARD);

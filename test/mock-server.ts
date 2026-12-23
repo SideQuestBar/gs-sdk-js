@@ -35,6 +35,7 @@ export function startMockServer(options: { stored?: boolean } = {}) {
     delayMs: 0,
     best: null as number | null,
     detail: null as string | null,
+    metadata: null as unknown,
     progress: 0,
     unlocked: new Set<string>(),
     screenshots: [] as { type: string; size: number }[],
@@ -88,7 +89,7 @@ export function startMockServer(options: { stored?: boolean } = {}) {
                 score: state.best,
                 achievedAt: '2026-12-17T15:10:07.195Z',
                 detail: state.detail,
-                metadata: null,
+                metadata: state.metadata,
                 me: true,
               };
         return Response.json({
@@ -101,13 +102,14 @@ export function startMockServer(options: { stored?: boolean } = {}) {
         });
       }
       if (request.method === 'POST' && path === `/leaderboards/${BOARD}/scores`) {
-        const body = (await request.json()) as { score: number; detail?: string };
+        const body = (await request.json()) as { score: number; detail?: string; metadata?: unknown };
         if (body.score > board.maxScore!)
           return error(400, 'score_refused', "The score is above this leaderboard's maximum.");
         const improved = state.best === null || body.score > state.best;
         if (improved && stored) {
           state.best = body.score;
           state.detail = body.detail ?? null;
+          state.metadata = body.metadata ?? null;
         }
         const best = improved ? body.score : state.best!;
         return Response.json({

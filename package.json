@@ -1,6 +1,6 @@
 {
   "name": "@sidequestbar/gs-sdk",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "description": "SideQuest game SDK for JavaScript and TypeScript: leaderboards, achievements, screenshots and the signed-in player on SideQuest game stations.",
   "license": "MIT",
   "author": "SideQuest <raf@side-quest.bar>",

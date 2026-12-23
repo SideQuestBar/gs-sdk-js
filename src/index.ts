@@ -44,6 +44,8 @@ export interface LeaderboardEntry<Metadata = unknown> {
   score: number;
   /** ISO 8601. */
   achievedAt: string;
+  /** The short text shown next to the score, if the game sent one. */
+  detail: string | null;
   /** What the game sent with the score. */
   metadata: Metadata | null;
   /** Whether this is the signed-in player's entry. */
@@ -221,6 +223,11 @@ export interface LeaderboardQuery {
 export interface SubmitScoreOptions {
   /** Default: the launch option's leaderboard (`SIDEQUEST_LEADERBOARD`). */
   leaderboard?: string;
+  /**
+   * A short text about the run (the car, the character), shown in parentheses
+   * next to the score. Cut to 64 characters.
+   */
+  detail?: string;
   /** Any JSON up to 1 KiB, kept with the player's best and returned with it. */
   metadata?: unknown;
 }
@@ -399,7 +406,7 @@ export class SideQuest {
       return this.#local('score_refused', 'The score must be a finite number.');
     let body: string;
     try {
-      body = JSON.stringify({ score, metadata: options.metadata });
+      body = JSON.stringify({ score, detail: options.detail, metadata: options.metadata });
     } catch {
       return this.#local('score_refused', 'metadata must be JSON.');
     }

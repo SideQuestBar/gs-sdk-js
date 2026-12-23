@@ -178,7 +178,7 @@ export class SideQuest {
             return this.#local('score_refused', 'The score must be a finite number.');
         let body;
         try {
-            body = JSON.stringify({ score, metadata: options.metadata });
+            body = JSON.stringify({ score, detail: options.detail, metadata: options.metadata });
         }
         catch {
             return this.#local('score_refused', 'metadata must be JSON.');

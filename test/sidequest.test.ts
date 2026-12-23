@@ -70,10 +70,11 @@ describe('environment', () => {
 describe('leaderboards', () => {
   test('submits to the launch option leaderboard and reads it back', async () => {
     const sq = new SideQuest({ env: env() });
-    const score = unwrap(await sq.submitScore(1200, { metadata: { car: 'red' } }));
+    const score = unwrap(await sq.submitScore(1200, { detail: 'Skyline', metadata: { laps: 3 } }));
     expect(score).toMatchObject({ stored: true, improved: ['day', 'all'], rank: { day: 1 } });
     const page = unwrap(await sq.leaderboard({ period: 'all', limit: 5 }));
     expect(page.me?.score).toBe(1200);
+    expect(page.me?.detail).toBe('Skyline');
     expect(page.periodKey).toBe('all');
     expect(server.state.requests.at(-1)).toBe(`GET /leaderboards/${BOARD}?period=all&limit=5`);
     expect(unwrap(await sq.leaderboards())[0]?.id).toBe(BOARD);

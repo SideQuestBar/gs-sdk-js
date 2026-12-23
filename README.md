@@ -106,9 +106,9 @@ None of them should stop the game: log it and play on.
 
 ## API
 
-### `sq.submitScore(score, { leaderboard?, metadata? })`
+### `sq.submitScore(score, { leaderboard?, detail?, metadata? })`
 
-Submits a score for the signed-in player. Only their best per ranking is kept, so send every score. `leaderboard` defaults to `sq.leaderboardId`; `metadata` is any JSON up to 1 KiB that you want back with the score. A time is sent in **milliseconds**.
+Submits a score for the signed-in player. Only their best per ranking is kept, so send every score. `leaderboard` defaults to `sq.leaderboardId`; `detail` is a short text about the run (the car, the character) that players see in parentheses next to the score, cut to 64 characters; `metadata` is any JSON up to 1 KiB that you want back with the score. A time is sent in **milliseconds**.
 
 Resolves to `{ stored, score, improved, best, rank }`: `improved` lists the rankings (`day`, `month`, `year`, `all`) where this is the player's new best; `best` and `rank` give their best and its place in each.
 

@@ -207,6 +207,8 @@ bun test          # against a mock of the API
 bun run build     # dist/
 ```
 
+To release, set the version in `package.json`, add it to `CHANGELOG.md`, and push a tag: `git tag -a v1.2.0 -m v1.2.0 && git push --follow-tags`. GitHub Actions tests the package and publishes it to npm.
+
 ## License
 
 MIT

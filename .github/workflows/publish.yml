@@ -3,6 +3,9 @@
 #   1. Set the version in package.json, and add it to CHANGELOG.md.
 #   2. git tag -a v1.2.0 -m v1.2.0 && git push --follow-tags
 #
+# A tag that is already there can be published by hand: Run workflow, on the
+# Actions tab.
+#
 # There is no token: npm trusts this file of this repository, by its name
 # (npmjs.com, the package's settings, Trusted Publisher).
 name: Publish to npm
@@ -10,8 +13,16 @@ name: Publish to npm
 on:
   push:
     tags: ['v*']
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: The tag to publish, like v1.2.0
+        required: true
 
 permissions: {}
+
+env:
+  TAG: ${{ inputs.tag || github.ref_name }}
 
 jobs:
   build:
@@ -24,13 +35,14 @@ jobs:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          ref: refs/tags/${{ env.TAG }}
           persist-credentials: false
 
       - name: The tag is the version in package.json
         run: |
           version="v$(jq -r .version package.json)"
-          if [ "$version" != "$GITHUB_REF_NAME" ]; then
-            echo "::error::The tag is $GITHUB_REF_NAME, package.json says $version"
+          if [ "$version" != "$TAG" ]; then
+            echo "::error::The tag is $TAG, package.json says $version"
             exit 1
           fi
 
